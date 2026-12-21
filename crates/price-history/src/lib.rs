@@ -83,7 +83,22 @@ pub struct HistoryReceipt {
     /// Carried rather than folded into `date_iso` by the caller, so the rule
     /// lives in [`purchase_date`] once instead of in two apps.
     pub date_is_placeholder: bool,
+    /// The branch the receipt came from, when the app knows it — from
+    /// `store-locations`, or anything else that names a branch. Every purchase
+    /// on the receipt carries it, and each merchant's figures are broken down
+    /// by it. `None` is a receipt whose branch is unknown.
+    pub location: Option<StoreRef>,
     pub items: Vec<HistoryItem>,
+}
+
+/// A branch, as the caller names it. Opaque here: two receipts are at one
+/// branch exactly when their ids are equal.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StoreRef {
+    /// Unique across merchants.
+    pub id: String,
+    /// What a screen shows for it.
+    pub label: String,
 }
 
 /// One printed line.
@@ -194,6 +209,8 @@ pub struct Purchase {
     pub basis: UnitsBasis,
     /// `amount / units` in cents, rounded half up.
     pub unit_price: Option<i64>,
+    /// [`HistoryReceipt::location`].
+    pub location: Option<StoreRef>,
 }
 
 /// Whether one merchant's prices for an item are a price at all.
@@ -243,6 +260,31 @@ pub struct MerchantPrices {
     pub typical: Option<i64>,
     /// Total paid over total units — a unit bought six at a time counts six.
     pub average: Option<i64>,
+    /// The same purchases by branch, most recently bought first; the branch
+    /// `None` (receipts whose branch is unknown) last. Always at least one
+    /// entry. Answers "which store did I buy this at", not "which store stocks
+    /// it": a branch is listed only for what was bought there.
+    pub locations: Vec<LocationPrices>,
+}
+
+/// One merchant's purchases of an item at one branch.
+///
+/// No [`Pricing`] of its own: whether a price repeats is a property of the
+/// item at the merchant, and splitting a merchant's few purchases further would
+/// turn every steady price into a single one. A screen compares a branch's
+/// latest price against the merchant's figures, never against another branch's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocationPrices {
+    pub location: Option<StoreRef>,
+    /// Distinct receipts, not lines.
+    pub receipt_count: u32,
+    /// The newest printed date of a purchase here, priced or not.
+    pub last_bought: Option<SpendDate>,
+    /// The most recent dated purchase here with a readable price.
+    pub latest: Option<Purchase>,
+    /// Unit prices in cents, over every readable price here.
+    pub lowest: Option<i64>,
+    pub highest: Option<i64>,
 }
 
 /// Everything known about one item, or one linked product.
@@ -570,6 +612,7 @@ fn merchant_prices(merchant: String, purchases: &[&Purchase], pricing: Pricing) 
     let unit_prices = || priced.iter().filter_map(|p| p.unit_price);
     let paid: i128 = priced.iter().filter_map(|p| p.amount).map(i128::from).sum();
     let units: i128 = priced.iter().map(|p| i128::from(p.units)).sum();
+    let locations = location_prices(purchases);
     MerchantPrices {
         merchant,
         purchase_count: purchases.len() as u32,
@@ -579,7 +622,44 @@ fn merchant_prices(merchant: String, purchases: &[&Purchase], pricing: Pricing) 
         highest: unit_prices().max(),
         typical: most_common(unit_prices()),
         average: (units > 0).then(|| ((2 * paid + units) / (2 * units)) as i64),
+        locations,
     }
+}
+
+/// `purchases` — one merchant's, newest first — by branch.
+fn location_prices(purchases: &[&Purchase]) -> Vec<LocationPrices> {
+    let mut order: Vec<Option<&StoreRef>> = Vec::new();
+    let mut groups: HashMap<Option<&str>, Vec<&Purchase>> = HashMap::new();
+    for purchase in purchases {
+        let id = purchase.location.as_ref().map(|l| l.id.as_str());
+        if !groups.contains_key(&id) {
+            order.push(purchase.location.as_ref());
+        }
+        groups.entry(id).or_default().push(purchase);
+    }
+    let mut out: Vec<LocationPrices> = order
+        .into_iter()
+        .map(|location| {
+            let here = &groups[&location.map(|l| l.id.as_str())];
+            let unit_prices = || here.iter().filter_map(|p| p.unit_price);
+            LocationPrices {
+                location: location.cloned(),
+                receipt_count: here
+                    .iter()
+                    .map(|p| &p.receipt_id)
+                    .collect::<BTreeSet<_>>()
+                    .len() as u32,
+                last_bought: here.iter().find_map(|p| p.date),
+                latest: latest(here.iter().copied()),
+                lowest: unit_prices().min(),
+                highest: unit_prices().max(),
+            }
+        })
+        .collect();
+    // Purchases arrive newest first, so first-seen order is already most
+    // recently bought first; the unknown branch moves to the end.
+    out.sort_by_key(|l| l.location.is_none());
+    out
 }
 
 /// One history's lines, each with its own item key, and the link — if any —
@@ -617,6 +697,7 @@ fn history(key: HistoryKey, Group { link, lines }: Group) -> ItemHistory {
                     units,
                     basis,
                     unit_price: line.amount.map(|amount| per_unit(amount, units)),
+                    location: line.receipt.location.clone(),
                 },
             ));
         }
