@@ -46,6 +46,7 @@ fn receipt(
         merchant_family: None,
         date_iso: Some(iso.into()),
         date_is_placeholder: false,
+        location: None,
         items,
     }
 }

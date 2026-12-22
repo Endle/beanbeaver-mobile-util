@@ -74,7 +74,8 @@ side, not host Rust, which skips the real serialization.
 | `src/bin/batch_e2e.rs` | Host-side twin of the on-device `BatchRunner` | Same. Produces the `batch_out.json` that `compare-e2e.py` grades. |
 | `crates/spend-core/` | **Phase 2a.** The spend/budget arithmetic — a real cargo crate, unlike the two bins above. Zero dependencies, `cargo test` anywhere. |
 | `crates/price-history/` | Per-item purchase history: identity by merchant + code or cleaned name, multi-buy inference, and `Pricing` (steady vs. varies). Depends only on `spend-core`, for its price and date readings. Its README says what a screen may claim from each field. |
-| `crates/mobile-ffi/` | **Phase 2b.** The UniFFI seam over `spend-core` and `price-history`, and **the single library both apps link** — it carries two namespaces. See below. |
+| `crates/store-locations/` | Which merchant and which branch each receipt came from: merchant = family else printed name; branch = receipts sharing a store number, postal code, non-toll-free phone or street. Measured on the private corpus (0 receipts grouped with another branch's). Its README says what a screen may claim. |
+| `crates/mobile-ffi/` | **Phase 2b.** The UniFFI seam over `spend-core`, `price-history` and `store-locations`, and **the single library both apps link** — it carries two namespaces. See below. |
 
 **`models/` is deliberately not here.** The weights are large binaries and the
 current arrangement works: iOS commits them, Android fetches them from the
@@ -121,7 +122,7 @@ output means no change is needed.
 
 ### The crates, which *are* a workspace
 
-`crates/spend-core`, `crates/price-history` and `crates/mobile-ffi` are ordinary workspace members,
+`crates/spend-core`, `crates/price-history`, `crates/store-locations` and `crates/mobile-ffi` are ordinary workspace members,
 built by `cargo test` / `cargo build` here. The distinction matters: a change to `spend-core` is proven in this repo,
 while a change to `src/bin/*.rs` can only be proven in an app.
 

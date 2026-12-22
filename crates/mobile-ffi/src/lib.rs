@@ -1,5 +1,5 @@
-//! The UniFFI seam over [`spend_core`] and [`price_history`], and the single
-//! library both phone apps link.
+//! The UniFFI seam over [`spend_core`], [`price_history`] and
+//! [`store_locations`], and the single library both phone apps link.
 //!
 //! # This library carries two namespaces
 //!
@@ -47,6 +47,7 @@ use bb_receipt_ffi as _;
 
 use price_history as history;
 use spend_core as core;
+use store_locations as stores;
 
 uniffi::setup_scaffolding!();
 
@@ -297,7 +298,18 @@ pub struct SpendHistoryReceipt {
     pub merchant_family: Option<String>,
     pub date_iso: Option<String>,
     pub date_is_placeholder: bool,
+    /// The receipt's branch, from [`spend_store_directory`]: `None` when the
+    /// receipt is unlocated.
+    pub location: Option<SpendStoreRef>,
     pub items: Vec<SpendHistoryItem>,
+}
+
+/// A branch as [`spend_store_directory`] names it: a location's `id` and
+/// `label`.
+#[derive(uniffi::Record, Clone)]
+pub struct SpendStoreRef {
+    pub id: String,
+    pub label: String,
 }
 
 /// One printed line, projected for [`spend_price_history`].
@@ -400,6 +412,8 @@ pub struct SpendPurchase {
     pub units: u32,
     pub basis: SpendUnitsBasis,
     pub unit_price: Option<f64>,
+    /// The receipt's branch, as the app supplied it.
+    pub location: Option<SpendStoreRef>,
 }
 
 /// One merchant's figures for an item. Never mixed across merchants.
@@ -414,6 +428,91 @@ pub struct SpendMerchantPrices {
     pub highest: Option<f64>,
     pub typical: Option<f64>,
     pub average: Option<f64>,
+    /// The same purchases by branch, most recently bought first, the unknown
+    /// branch last. Never empty.
+    pub locations: Vec<SpendLocationPrices>,
+}
+
+/// One merchant's purchases of an item at one branch. No pricing verdict of
+/// its own: compare against the merchant's figures, never another branch's.
+#[derive(uniffi::Record)]
+pub struct SpendLocationPrices {
+    /// `None`: receipts whose branch is unknown.
+    pub location: Option<SpendStoreRef>,
+    /// Distinct receipts.
+    pub receipt_count: u32,
+    pub last_bought: Option<SpendDate>,
+    pub latest: Option<SpendPurchase>,
+    /// Unit prices.
+    pub lowest: Option<f64>,
+    pub highest: Option<f64>,
+}
+
+// ---------------------------------------------------------------------------
+// Store directory
+// ---------------------------------------------------------------------------
+
+/// What core read off a receipt's header: `result.merchantDetails` without its
+/// raw lines.
+#[derive(uniffi::Record, Clone)]
+pub struct SpendStoreDetails {
+    pub street_address: Option<String>,
+    pub city: Option<String>,
+    pub region: Option<String>,
+    pub postal_code: Option<String>,
+    pub phone_number: Option<String>,
+    pub store_number: Option<String>,
+}
+
+/// One receipt, projected for [`spend_store_directory`].
+#[derive(uniffi::Record)]
+pub struct SpendStoreReceipt {
+    pub id: String,
+    /// `result.merchant`.
+    pub merchant: String,
+    /// `result.merchantMatch.canonical`.
+    pub merchant_family: Option<String>,
+    pub details: SpendStoreDetails,
+    pub date_iso: Option<String>,
+    pub date_is_placeholder: bool,
+    /// `result.total`, as printed.
+    pub total: String,
+    /// Listed as a visit, left out of `spent`.
+    pub is_excluded: bool,
+}
+
+/// One branch of a merchant.
+#[derive(uniffi::Record)]
+pub struct SpendStoreLocation {
+    /// Unique across the directory. Not for storage: it can change when a
+    /// later receipt prints better evidence.
+    pub id: String,
+    /// As printed; casing is the app's.
+    pub label: String,
+    pub details: SpendStoreDetails,
+    /// Newest first; undated last.
+    pub receipt_ids: Vec<String>,
+    /// Never a scan date.
+    pub last_visit: Option<SpendDate>,
+    /// Receipt totals, excluded receipts left out.
+    pub spent: f64,
+}
+
+/// One merchant and every receipt it printed.
+#[derive(uniffi::Record)]
+pub struct SpendMerchantStores {
+    /// The family, else the printed name, folded: equal to an item key's
+    /// `merchant` for the same receipt.
+    pub key: String,
+    pub merchant: String,
+    /// Located or not. Newest first; undated last.
+    pub receipt_ids: Vec<String>,
+    pub last_visit: Option<SpendDate>,
+    pub spent: f64,
+    /// Most visited first.
+    pub locations: Vec<SpendStoreLocation>,
+    /// Receipts that printed nothing to place them by.
+    pub unlocated_receipt_ids: Vec<String>,
 }
 
 /// Everything known about one item, or one linked product.
@@ -646,7 +745,26 @@ impl From<SpendHistoryReceipt> for history::HistoryReceipt {
             merchant_family: v.merchant_family,
             date_iso: v.date_iso,
             date_is_placeholder: v.date_is_placeholder,
+            location: v.location.map(Into::into),
             items: v.items.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<SpendStoreRef> for history::StoreRef {
+    fn from(v: SpendStoreRef) -> Self {
+        history::StoreRef {
+            id: v.id,
+            label: v.label,
+        }
+    }
+}
+
+impl From<history::StoreRef> for SpendStoreRef {
+    fn from(v: history::StoreRef) -> Self {
+        SpendStoreRef {
+            id: v.id,
+            label: v.label,
         }
     }
 }
@@ -733,6 +851,88 @@ impl From<history::Purchase> for SpendPurchase {
             units: v.units,
             basis: v.basis.into(),
             unit_price: v.unit_price.map(dollars),
+            location: v.location.map(Into::into),
+        }
+    }
+}
+
+impl From<history::LocationPrices> for SpendLocationPrices {
+    fn from(v: history::LocationPrices) -> Self {
+        SpendLocationPrices {
+            location: v.location.map(Into::into),
+            receipt_count: v.receipt_count,
+            last_bought: v.last_bought.map(Into::into),
+            latest: v.latest.map(Into::into),
+            lowest: v.lowest.map(dollars),
+            highest: v.highest.map(dollars),
+        }
+    }
+}
+
+impl From<SpendStoreDetails> for stores::StoreDetails {
+    fn from(v: SpendStoreDetails) -> Self {
+        stores::StoreDetails {
+            street_address: v.street_address,
+            city: v.city,
+            region: v.region,
+            postal_code: v.postal_code,
+            phone_number: v.phone_number,
+            store_number: v.store_number,
+        }
+    }
+}
+
+impl From<stores::StoreDetails> for SpendStoreDetails {
+    fn from(v: stores::StoreDetails) -> Self {
+        SpendStoreDetails {
+            street_address: v.street_address,
+            city: v.city,
+            region: v.region,
+            postal_code: v.postal_code,
+            phone_number: v.phone_number,
+            store_number: v.store_number,
+        }
+    }
+}
+
+impl From<SpendStoreReceipt> for stores::VisitReceipt {
+    fn from(v: SpendStoreReceipt) -> Self {
+        stores::VisitReceipt {
+            id: v.id,
+            merchant: v.merchant,
+            merchant_family: v.merchant_family,
+            details: v.details.into(),
+            date_iso: v.date_iso,
+            date_is_placeholder: v.date_is_placeholder,
+            total: v.total,
+            excluded: v.is_excluded,
+        }
+    }
+}
+
+impl From<stores::StoreLocation> for SpendStoreLocation {
+    fn from(v: stores::StoreLocation) -> Self {
+        SpendStoreLocation {
+            id: v.id,
+            label: v.label,
+            details: v.details.into(),
+            receipt_ids: v.receipt_ids,
+            last_visit: v.last_visit.map(Into::into),
+            spent: dollars(v.spent),
+        }
+    }
+}
+
+impl From<stores::MerchantStores> for SpendMerchantStores {
+    fn from(v: stores::MerchantStores) -> Self {
+        SpendMerchantStores {
+            key: v.key,
+            merchant: v.merchant,
+            receipt_ids: v.receipt_ids,
+            last_visit: v.last_visit.map(Into::into),
+            spent: dollars(v.spent),
+            locations: v.locations.into_iter().map(Into::into).collect(),
+            unlocated_receipt_ids: v.unlocated_receipt_ids,
         }
     }
 }
@@ -748,6 +948,7 @@ impl From<history::MerchantPrices> for SpendMerchantPrices {
             highest: v.highest.map(dollars),
             typical: v.typical.map(dollars),
             average: v.average.map(dollars),
+            locations: v.locations.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -956,6 +1157,25 @@ pub fn spend_price_history(
     history::price_history(&receipts, &links)
         .into_iter()
         .filter(|h| history::matches(h, &query))
+        .map(Into::into)
+        .collect()
+}
+
+/// Every merchant in `receipts` with the branches its receipts came from, most
+/// visited first, keeping merchants whose name or any branch's details contain
+/// `query` (case and spacing ignored; empty keeps all).
+///
+/// One call builds the whole directory: cache it per store revision and filter
+/// the cached result for a search rather than calling again per keystroke.
+#[uniffi::export]
+pub fn spend_store_directory(
+    receipts: Vec<SpendStoreReceipt>,
+    query: String,
+) -> Vec<SpendMerchantStores> {
+    let receipts: Vec<stores::VisitReceipt> = receipts.into_iter().map(Into::into).collect();
+    stores::store_directory(&receipts)
+        .into_iter()
+        .filter(|m| stores::matches(m, &query))
         .map(Into::into)
         .collect()
 }

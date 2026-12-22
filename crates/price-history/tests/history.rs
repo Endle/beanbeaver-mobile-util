@@ -6,7 +6,7 @@
 
 use price_history::{
     clean_name, matches, price_history, purchase_date, HistoryItem, HistoryKey, HistoryReceipt,
-    Identity, ItemHistory, ItemKey, ItemTag, Pricing, ProductLink, SpendDate, UnitsBasis,
+    Identity, ItemHistory, ItemKey, ItemTag, Pricing, ProductLink, SpendDate, StoreRef, UnitsBasis,
 };
 
 // ---------------------------------------------------------------------------
@@ -38,6 +38,7 @@ fn receipt(id: &str, merchant: &str, iso: &str, items: Vec<HistoryItem>) -> Hist
         merchant_family: None,
         date_iso: Some(iso.into()),
         date_is_placeholder: false,
+        location: None,
         items,
     }
 }
@@ -611,4 +612,133 @@ fn search_reads_names_codes_merchants_and_printed_text() {
         assert!(matches(&eggs, query), "{query}");
     }
     assert!(!matches(&eggs, "milk"));
+}
+
+// ---------------------------------------------------------------------------
+// Which branch
+// ---------------------------------------------------------------------------
+
+fn at(branch: &str) -> Option<StoreRef> {
+    Some(StoreRef {
+        id: format!("WINE SHOP|{branch}"),
+        label: format!("{branch} Street"),
+    })
+}
+
+fn bought_at(id: &str, iso: &str, branch: Option<StoreRef>, price: &str) -> HistoryReceipt {
+    HistoryReceipt {
+        location: branch,
+        ..receipt(id, "Wine Shop", iso, vec![item("HOUSE RED 750ML", price)])
+    }
+}
+
+#[test]
+fn every_purchase_carries_its_receipts_branch() {
+    let receipts = vec![
+        bought_at("a", "2026-01-01", at("Elm"), "14.95"),
+        bought_at("b", "2026-01-08", None, "14.95"),
+    ];
+    let history = price_history(&receipts, &[]);
+    let wine = only(&history);
+    assert_eq!(wine.purchases[0].location, None);
+    assert_eq!(wine.purchases[1].location, at("Elm"));
+}
+
+#[test]
+fn a_merchants_figures_break_down_by_branch_most_recent_first() {
+    let receipts = vec![
+        bought_at("a", "2026-01-01", at("Elm"), "14.95"),
+        bought_at("b", "2026-02-01", at("Oak"), "15.95"),
+        bought_at("c", "2026-03-01", at("Elm"), "15.95"),
+        bought_at("d", "2026-04-01", None, "15.95"),
+    ];
+    let history = price_history(&receipts, &[]);
+    let shop = &only(&history).merchants[0];
+    let branches: Vec<Option<&str>> = shop
+        .locations
+        .iter()
+        .map(|l| l.location.as_ref().map(|l| l.label.as_str()))
+        .collect();
+    // The unknown branch was bought most recently, and still goes last.
+    assert_eq!(branches, [Some("Elm Street"), Some("Oak Street"), None]);
+
+    let elm = &shop.locations[0];
+    assert_eq!(elm.receipt_count, 2);
+    assert_eq!(elm.last_bought, Some(day(2026, 3, 1)));
+    assert_eq!(
+        elm.latest.as_ref().map(|p| p.receipt_id.as_str()),
+        Some("c")
+    );
+    assert_eq!((elm.lowest, elm.highest), (Some(1495), Some(1595)));
+
+    let oak = &shop.locations[1];
+    assert_eq!(oak.receipt_count, 1);
+    assert_eq!((oak.lowest, oak.highest), (Some(1595), Some(1595)));
+}
+
+#[test]
+fn branches_never_change_the_merchants_own_figures() {
+    let prices = ["14.95", "14.95", "15.95", "14.95"];
+    let plain: Vec<HistoryReceipt> = prices
+        .iter()
+        .enumerate()
+        .map(|(i, p)| bought_at(&format!("r{i}"), &format!("2026-01-0{}", i + 1), None, p))
+        .collect();
+    let branched: Vec<HistoryReceipt> = plain
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, r)| HistoryReceipt {
+            location: at(if i % 2 == 0 { "Elm" } else { "Oak" }),
+            ..r
+        })
+        .collect();
+    let a = &price_history(&plain, &[])[0].merchants[0];
+    let b = &price_history(&branched, &[])[0].merchants[0];
+    assert_eq!(
+        (
+            a.pricing,
+            a.typical,
+            a.lowest,
+            a.highest,
+            a.average,
+            a.purchase_count
+        ),
+        (
+            b.pricing,
+            b.typical,
+            b.lowest,
+            b.highest,
+            b.average,
+            b.purchase_count
+        )
+    );
+    assert_eq!(a.locations.len(), 1);
+    assert_eq!(b.locations.len(), 2);
+}
+
+#[test]
+fn a_branch_with_only_undated_or_unpriced_purchases_has_no_latest() {
+    let mut undated = bought_at("a", "2026-01-01", at("Elm"), "14.95");
+    undated.date_is_placeholder = true;
+    let unpriced = bought_at("b", "2026-01-02", at("Oak"), "N/A");
+    let history = price_history(&[undated, unpriced], &[]);
+    let shop = &only(&history).merchants[0];
+    let elm = shop
+        .locations
+        .iter()
+        .find(|l| l.location == at("Elm"))
+        .unwrap();
+    let oak = shop
+        .locations
+        .iter()
+        .find(|l| l.location == at("Oak"))
+        .unwrap();
+    assert_eq!((elm.latest.is_none(), elm.last_bought), (true, None));
+    assert_eq!(elm.lowest, Some(1495));
+    assert_eq!(
+        (oak.latest.is_none(), oak.last_bought),
+        (true, Some(day(2026, 1, 2)))
+    );
+    assert_eq!(oak.lowest, None);
 }
